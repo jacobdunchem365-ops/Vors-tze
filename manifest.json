@@ -1,0 +1,20 @@
+{
+  "name": "Vorsätze 2027",
+  "short_name": "Vorsätze",
+  "description": "Minimalistische App zum Auflisten und Tracken deiner Neujahrsvorsätze.",
+  "lang": "de",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F7F7F5",
+  "theme_color": "#F7F7F5",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
