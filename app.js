@@ -1,19 +1,31 @@
 (() => {
   'use strict';
 
+  // Keep STORAGE_KEY unchanged so existing user data on GitHub Pages is preserved!
   const STORAGE_KEY = 'vorsaetze_pwa_v2';
-  const CATEGORIES = ['Gesundheit', 'Lernen', 'Finanzen', 'Alltag', 'Persönlich'];
+  const DEFAULT_CATEGORIES = ['Gesundheit', 'Lernen', 'Finanzen', 'Alltag', 'Persönlich'];
   const RING_CIRCUMFERENCE = 2 * Math.PI * 23; // ~144.51
+  const MONTH_NAMES = [
+    'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
+    'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember',
+  ];
 
-  // Determine target year: in December, default to upcoming year (e.g. 2027)
   const now = new Date();
-  const TARGET_YEAR = now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear();
+  const DEFAULT_YEAR = now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear();
 
   function formatDateKey(date) {
     const y = date.getFullYear();
     const m = String(date.getMonth() + 1).padStart(2, '0');
     const d = String(date.getDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
+  }
+
+  function formatShortDate(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const day = d.getDate();
+    const month = MONTH_NAMES[d.getMonth()].slice(0, 3);
+    return `${day}. ${month}.`;
   }
 
   function getISOWeekKey(date) {
@@ -40,77 +52,65 @@
     return `id_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   }
 
-  function createSampleResolutions() {
-    const today = new Date();
-    const yesterday = new Date(today);
-    yesterday.setDate(today.getDate() - 1);
-    const twoDaysAgo = new Date(today);
-    twoDaysAgo.setDate(today.getDate() - 2);
-
-    return [
-      {
-        id: uid(),
-        title: '12 Bücher lesen',
-        note: 'Ein Buch pro Monat, ganz ohne Druck',
-        type: 'counter',
-        category: 'Lernen',
-        current: 2,
-        target: 12,
-        step: 1,
-        unit: 'Bücher',
-        createdAt: Date.now() - 300000,
-      },
-      {
-        id: uid(),
-        title: '20 Min. an die frische Luft',
-        note: 'Spaziergang statt Handy-Scrollen',
-        type: 'streak',
-        category: 'Gesundheit',
-        cadence: 'daily',
-        history: [formatDateKey(twoDaysAgo), formatDateKey(yesterday)],
-        createdAt: Date.now() - 200000,
-      },
-      {
-        id: uid(),
-        title: 'Steuererklärung erledigen',
-        note: 'Bis Ende Mai abhaken',
-        type: 'checklist',
-        category: 'Finanzen',
-        done: false,
-        createdAt: Date.now() - 100000,
-      },
-    ];
-  }
-
-  // State
+  // State (backward-compatible with existing vorsaetze_pwa_v2 data)
   let state = loadState();
   let activeCategory = 'Alle';
+  let expandedSubtasks = new Set();
   let editingId = null;
   let editorType = 'checklist';
   let editorCadence = 'daily';
-  let editorCategory = CATEGORIES[0];
+  let editorCategory = '';
+  let editorPinned = false;
+  let editorSubtasks = [];
   let deleteConfirmTimer = null;
   let toastTimer = null;
   let undoCallback = null;
 
+  // Calendar sheet state
+  let calendarItemId = null;
+  let calendarViewYear = now.getFullYear();
+  let calendarViewMonth = now.getMonth();
+
   function loadState() {
+    let parsed = null;
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed.items)) {
-          return {
-            items: parsed.items,
-            hideCompleted: Boolean(parsed.hideCompleted),
-          };
-        }
-      }
+      if (raw) parsed = JSON.parse(raw);
     } catch (_) {
-      // ignore corrupted storage
+      parsed = null;
     }
+
+    const items = Array.isArray(parsed?.items) ? parsed.items : [];
+    const categories = Array.isArray(parsed?.categories) && parsed.categories.length > 0
+      ? parsed.categories
+      : [...DEFAULT_CATEGORIES];
+
+    const settings = {
+      theme: ['system', 'light', 'dark'].includes(parsed?.settings?.theme) ? parsed.settings.theme : 'system',
+      accent: ['sage', 'slate', 'terracotta', 'mono'].includes(parsed?.settings?.accent) ? parsed.settings.accent : 'sage',
+    };
+
+    const inferredYears = new Set([DEFAULT_YEAR]);
+    items.forEach((i) => {
+      if (Number.isInteger(i.year)) inferredYears.add(i.year);
+    });
+    if (Array.isArray(parsed?.years)) {
+      parsed.years.forEach((y) => {
+        if (Number.isInteger(y)) inferredYears.add(y);
+      });
+    }
+    const years = Array.from(inferredYears).sort((a, b) => b - a);
+    const activeYear = Number.isInteger(parsed?.activeYear) && years.includes(parsed.activeYear)
+      ? parsed.activeYear
+      : DEFAULT_YEAR;
+
     return {
-      items: [],
-      hideCompleted: false,
+      items,
+      hideCompleted: Boolean(parsed?.hideCompleted),
+      categories,
+      settings,
+      years,
+      activeYear,
     };
   }
 
@@ -122,10 +122,20 @@
     }
   }
 
+  function getItemYear(item) {
+    return Number.isInteger(item.year) ? item.year : DEFAULT_YEAR;
+  }
+
+  function getActiveYearItems() {
+    return state.items.filter((i) => getItemYear(i) === state.activeYear);
+  }
+
   // DOM refs
   const el = {
+    themeColorMeta: document.getElementById('themeColorMeta'),
     yearCountdown: document.getElementById('yearCountdown'),
     yearLabel: document.getElementById('yearLabel'),
+    yearSwitchBtn: document.getElementById('yearSwitchBtn'),
     ringProgress: document.getElementById('ringProgress'),
     overallPercent: document.getElementById('overallPercent'),
     summaryHeadline: document.getElementById('summaryHeadline'),
@@ -148,6 +158,10 @@
     titleInput: document.getElementById('titleInput'),
     noteInput: document.getElementById('noteInput'),
     typeSelector: document.getElementById('typeSelector'),
+    checklistFields: document.getElementById('checklistFields'),
+    subtaskEditorList: document.getElementById('subtaskEditorList'),
+    newSubtaskInput: document.getElementById('newSubtaskInput'),
+    addSubtaskBtn: document.getElementById('addSubtaskBtn'),
     counterFields: document.getElementById('counterFields'),
     targetInput: document.getElementById('targetInput'),
     stepInput: document.getElementById('stepInput'),
@@ -156,22 +170,86 @@
     streakFields: document.getElementById('streakFields'),
     cadenceSelector: document.getElementById('cadenceSelector'),
     categorySelector: document.getElementById('categorySelector'),
+    pinToggleBtn: document.getElementById('pinToggleBtn'),
+    calendarExportBtn: document.getElementById('calendarExportBtn'),
     deleteBtn: document.getElementById('deleteBtn'),
 
     menuOverlay: document.getElementById('menuOverlay'),
     closeMenuBtn: document.getElementById('closeMenuBtn'),
+    themeSelector: document.getElementById('themeSelector'),
+    accentSelector: document.getElementById('accentSelector'),
+    openReviewBtn: document.getElementById('openReviewBtn'),
+    reviewQuickValue: document.getElementById('reviewQuickValue'),
+    openCategoriesBtn: document.getElementById('openCategoriesBtn'),
     toggleCompletedBtn: document.getElementById('toggleCompletedBtn'),
     hideCompletedState: document.getElementById('hideCompletedState'),
     exportBtn: document.getElementById('exportBtn'),
     importBtn: document.getElementById('importBtn'),
     importFileInput: document.getElementById('importFileInput'),
-    seedBtn: document.getElementById('seedBtn'),
     clearAllBtn: document.getElementById('clearAllBtn'),
+
+    yearOverlay: document.getElementById('yearOverlay'),
+    closeYearBtn: document.getElementById('closeYearBtn'),
+    yearList: document.getElementById('yearList'),
+    newYearInput: document.getElementById('newYearInput'),
+    addYearBtn: document.getElementById('addYearBtn'),
+
+    categoriesOverlay: document.getElementById('categoriesOverlay'),
+    closeCategoriesBtn: document.getElementById('closeCategoriesBtn'),
+    manageCategoriesList: document.getElementById('manageCategoriesList'),
+    newCategoryInput: document.getElementById('newCategoryInput'),
+    addCategoryBtn: document.getElementById('addCategoryBtn'),
+
+    reviewOverlay: document.getElementById('reviewOverlay'),
+    closeReviewBtn: document.getElementById('closeReviewBtn'),
+    reviewContent: document.getElementById('reviewContent'),
+
+    calendarOverlay: document.getElementById('calendarOverlay'),
+    calendarTitle: document.getElementById('calendarTitle'),
+    closeCalendarBtn: document.getElementById('closeCalendarBtn'),
+    calPrevBtn: document.getElementById('calPrevBtn'),
+    calNextBtn: document.getElementById('calNextBtn'),
+    calMonthLabel: document.getElementById('calMonthLabel'),
+    calGrid: document.getElementById('calGrid'),
+    calHint: document.getElementById('calHint'),
+
+    historyOverlay: document.getElementById('historyOverlay'),
+    historyTitle: document.getElementById('historyTitle'),
+    closeHistoryBtn: document.getElementById('closeHistoryBtn'),
+    historySummary: document.getElementById('historySummary'),
+    historyList: document.getElementById('historyList'),
 
     toast: document.getElementById('toast'),
     toastMessage: document.getElementById('toastMessage'),
     toastAction: document.getElementById('toastAction'),
   };
+
+  // Theme & accent application
+  function applyAppearance() {
+    const root = document.documentElement;
+    root.setAttribute('data-theme', state.settings.theme);
+    root.setAttribute('data-accent', state.settings.accent);
+
+    const isDark = state.settings.theme === 'dark' ||
+      (state.settings.theme === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    el.themeColorMeta.setAttribute('content', isDark ? '#111211' : '#F7F7F5');
+
+    el.themeSelector.querySelectorAll('.seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.theme === state.settings.theme);
+    });
+    el.accentSelector.querySelectorAll('.swatch').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.accent === state.settings.accent);
+    });
+  }
+
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) {
+      mq.addEventListener('change', () => {
+        if (state.settings.theme === 'system') applyAppearance();
+      });
+    }
+  }
 
   // Calculations
   function isStreakCompletedNow(item) {
@@ -209,7 +287,12 @@
 
   function getItemProgress(item) {
     if (item.type === 'checklist') {
-      return item.done ? 1 : 0;
+      if (item.done) return 1;
+      if (Array.isArray(item.subtasks) && item.subtasks.length > 0) {
+        const doneCount = item.subtasks.filter((s) => s.done).length;
+        return doneCount / item.subtasks.length;
+      }
+      return 0;
     }
     if (item.type === 'counter') {
       const target = Math.max(1, Number(item.target) || 1);
@@ -255,32 +338,57 @@
     return periods;
   }
 
+  function getWeeklyCheckinCount() {
+    const items = getActiveYearItems();
+    const keys = [];
+    const today = new Date();
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(today);
+      d.setDate(today.getDate() - i);
+      keys.push(formatDateKey(d));
+    }
+    const keySet = new Set(keys);
+    let total = 0;
+    items.forEach((item) => {
+      if (item.type === 'streak' && item.cadence !== 'weekly' && Array.isArray(item.history)) {
+        item.history.forEach((h) => {
+          if (keySet.has(h)) total += 1;
+        });
+      }
+      if (item.type === 'counter' && Array.isArray(item.logs)) {
+        item.logs.forEach((log) => {
+          if (log.delta > 0 && log.date && keySet.has(formatDateKey(new Date(log.date)))) {
+            total += 1;
+          }
+        });
+      }
+    });
+    return total;
+  }
+
   // Rendering
   function renderHeader() {
-    el.yearLabel.textContent = String(TARGET_YEAR);
-    document.title = `Vorsätze ${TARGET_YEAR}`;
+    const year = state.activeYear;
+    el.yearLabel.textContent = String(year);
+    document.title = `Vorsätze ${year}`;
 
     const today = new Date();
-    const startOfTarget = new Date(TARGET_YEAR, 0, 1);
-    const diffDays = Math.ceil((startOfTarget - today) / 86400000);
-
-    if (today.getFullYear() < TARGET_YEAR) {
-      if (diffDays === 1) {
-        el.yearCountdown.textContent = `Morgen startet ${TARGET_YEAR}`;
-      } else {
-        el.yearCountdown.textContent = `Noch ${diffDays} Tage bis ${TARGET_YEAR}`;
-      }
-    } else {
+    if (today.getFullYear() < year) {
+      const startOfTarget = new Date(year, 0, 1);
+      const diffDays = Math.ceil((startOfTarget - today) / 86400000);
+      el.yearCountdown.textContent = diffDays === 1 ? `Morgen startet ${year}` : `Noch ${diffDays} Tage bis ${year}`;
+    } else if (today.getFullYear() === year) {
       const startOfYear = new Date(today.getFullYear(), 0, 1);
       const dayOfYear = Math.floor((today - startOfYear) / 86400000) + 1;
-      const isLeap = (today.getFullYear() % 4 === 0 && today.getFullYear() % 100 !== 0) || today.getFullYear() % 400 === 0;
-      const totalDays = isLeap ? 366 : 365;
-      el.yearCountdown.textContent = `Tag ${dayOfYear} von ${totalDays}`;
+      const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+      el.yearCountdown.textContent = `Tag ${dayOfYear} von ${isLeap ? 366 : 365}`;
+    } else {
+      el.yearCountdown.textContent = `Archiv · ${year}`;
     }
   }
 
   function renderSummary() {
-    const items = state.items;
+    const items = getActiveYearItems();
     const total = items.length;
     const doneCount = items.filter(isItemDone).length;
     const streaksOpenToday = items.filter((i) => i.type === 'streak' && !isStreakCompletedNow(i)).length;
@@ -311,11 +419,19 @@
     el.statDone.textContent = String(doneCount);
     el.statStreaks.textContent = String(streaksOpenToday);
     el.statBestStreak.textContent = String(bestStreak);
+
+    const weeklyCount = getWeeklyCheckinCount();
+    el.reviewQuickValue.textContent = weeklyCount > 0 ? `${weeklyCount} Check-ins ›` : '›';
   }
 
   function renderFilters() {
-    const used = new Set(state.items.map((i) => i.category).filter(Boolean));
-    const chips = ['Alle', ...CATEGORIES.filter((c) => used.has(c))];
+    const items = getActiveYearItems();
+    const used = new Set(items.map((i) => i.category).filter(Boolean));
+    const ordered = state.categories.filter((c) => used.has(c));
+    used.forEach((c) => {
+      if (!ordered.includes(c)) ordered.push(c);
+    });
+    const chips = ['Alle', ...ordered];
 
     if (!chips.includes(activeCategory)) {
       activeCategory = 'Alle';
@@ -342,12 +458,16 @@
     return div.innerHTML;
   }
 
-  function createCheckSvg() {
-    return `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"></path></svg>`;
+  function createCheckSvg(size = 13) {
+    return `<svg viewBox="0 0 16 16" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"></path></svg>`;
+  }
+
+  function createPinSvg() {
+    return `<span class="pin-icon" title="Angepinnt"><svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M16 3H8v2l1 1v5l-2 2v2h4v6l1 1 1-1v-6h4v-2l-2-2V6l1-1V3z"/></svg></span>`;
   }
 
   function renderList() {
-    let filtered = state.items.slice();
+    let filtered = getActiveYearItems();
     if (activeCategory !== 'Alle') {
       filtered = filtered.filter((i) => i.category === activeCategory);
     }
@@ -355,11 +475,14 @@
       filtered = filtered.filter((i) => !isItemDone(i));
     }
 
-    // Keep open items above completed ones, preserve creation order within group
+    // Open above done, pinned above unpinned, newest first within each group
     filtered.sort((a, b) => {
       const da = isItemDone(a) ? 1 : 0;
       const db = isItemDone(b) ? 1 : 0;
       if (da !== db) return da - db;
+      const pa = a.pinned ? 1 : 0;
+      const pb = b.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
       return (b.createdAt || 0) - (a.createdAt || 0);
     });
 
@@ -367,8 +490,9 @@
 
     if (filtered.length === 0) {
       el.emptyState.hidden = false;
-      if (state.items.length === 0) {
-        el.emptyTitle.textContent = 'Noch keine Vorsätze';
+      const yearItems = getActiveYearItems();
+      if (yearItems.length === 0) {
+        el.emptyTitle.textContent = `Noch keine Vorsätze für ${state.activeYear}`;
         el.emptyText.textContent = 'Tippe auf das Plus unten rechts, um deinen ersten Vorsatz anzulegen.';
       } else {
         el.emptyTitle.textContent = 'Nichts in dieser Ansicht';
@@ -418,6 +542,7 @@
 
       body.innerHTML = `
         <div class="card-title-row">
+          ${item.pinned ? createPinSvg() : ''}
           <h3 class="card-title">${escapeHTML(item.title)}</h3>
         </div>
         ${item.note ? `<p class="card-note">${escapeHTML(item.note)}</p>` : ''}
@@ -426,6 +551,49 @@
       top.appendChild(body);
       li.appendChild(top);
 
+      // Subtasks for checklist
+      if (item.type === 'checklist' && Array.isArray(item.subtasks) && item.subtasks.length > 0) {
+        const doneSub = item.subtasks.filter((s) => s.done).length;
+        const isOpen = expandedSubtasks.has(item.id);
+
+        const box = document.createElement('div');
+        box.className = 'subtasks-box';
+        box.innerHTML = `
+          <button type="button" class="subtask-toggle-bar${isOpen ? ' open' : ''}">
+            <span>Unter-Schritte · ${doneSub} / ${item.subtasks.length}</span>
+            <svg class="chev" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8l4 4 4-4"></path></svg>
+          </button>
+        `;
+        box.querySelector('.subtask-toggle-bar').addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (expandedSubtasks.has(item.id)) expandedSubtasks.delete(item.id);
+          else expandedSubtasks.add(item.id);
+          renderList();
+        });
+
+        if (isOpen) {
+          const ul = document.createElement('ul');
+          ul.className = 'subtask-list';
+          item.subtasks.forEach((st, idx) => {
+            const subLi = document.createElement('li');
+            subLi.className = `subtask-item${st.done ? ' done' : ''}`;
+            subLi.innerHTML = `
+              <button type="button" class="sub-check${st.done ? ' checked' : ''}" aria-label="${escapeHTML(st.title)}">${st.done ? createCheckSvg(11) : ''}</button>
+              <span>${escapeHTML(st.title)}</span>
+            `;
+            subLi.addEventListener('click', (e) => {
+              e.stopPropagation();
+              toggleSubtask(item.id, idx);
+            });
+            ul.appendChild(subLi);
+          });
+          box.appendChild(ul);
+        }
+
+        li.appendChild(box);
+      }
+
+      // Counter controls
       if (item.type === 'counter') {
         const target = Math.max(1, Number(item.target) || 1);
         const current = Math.max(0, Number(item.current) || 0);
@@ -436,7 +604,7 @@
         const counterRow = document.createElement('div');
         counterRow.className = 'counter-row';
         counterRow.innerHTML = `
-          <div class="progress-bar-wrap">
+          <div class="progress-bar-wrap" role="button" tabindex="0" aria-label="Verlauf anzeigen">
             <div class="progress-stats">
               <span class="progress-value">${current} / ${target}${escapeHTML(unit)}</span>
               <span class="progress-pct">${pct}%</span>
@@ -450,6 +618,10 @@
             <button type="button" class="step-btn plus" aria-label="Mehr">+</button>
           </div>
         `;
+        counterRow.querySelector('.progress-bar-wrap').addEventListener('click', (e) => {
+          e.stopPropagation();
+          openHistorySheet(item.id);
+        });
         counterRow.querySelector('.minus').addEventListener('click', (e) => {
           e.stopPropagation();
           adjustCounter(item.id, -step);
@@ -461,6 +633,7 @@
         li.appendChild(counterRow);
       }
 
+      // Streak controls
       if (item.type === 'streak') {
         const completedNow = isStreakCompletedNow(item);
         const historySet = new Set(Array.isArray(item.history) ? item.history : []);
@@ -484,9 +657,13 @@
           : (completedNow ? 'Heute ✓' : 'Heute erledigt');
 
         streakRow.innerHTML = `
-          <div class="dots">${dotsHtml}</div>
+          <button type="button" class="dots-trigger" aria-label="Monatsansicht öffnen">${dotsHtml}</button>
           <button type="button" class="streak-checkin-btn${completedNow ? ' done' : ''}">${btnLabel}</button>
         `;
+        streakRow.querySelector('.dots-trigger').addEventListener('click', (e) => {
+          e.stopPropagation();
+          openCalendarSheet(item.id);
+        });
         streakRow.querySelector('.streak-checkin-btn').addEventListener('click', (e) => {
           e.stopPropagation();
           toggleStreakToday(item.id);
@@ -499,6 +676,7 @@
   }
 
   function renderAll() {
+    applyAppearance();
     renderHeader();
     renderSummary();
     renderFilters();
@@ -506,7 +684,7 @@
     el.hideCompletedState.textContent = state.hideCompleted ? 'An' : 'Aus';
   }
 
-  // Actions
+  // Item actions
   function toggleChecklist(id) {
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
@@ -522,6 +700,14 @@
     }
   }
 
+  function toggleSubtask(id, index) {
+    const item = state.items.find((i) => i.id === id);
+    if (!item || !Array.isArray(item.subtasks) || !item.subtasks[index]) return;
+    item.subtasks[index].done = !item.subtasks[index].done;
+    saveState();
+    renderAll();
+  }
+
   function adjustCounter(id, delta) {
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
@@ -530,6 +716,11 @@
     const next = Math.max(0, prev + delta);
     if (next === prev) return;
     item.current = next;
+
+    if (!Array.isArray(item.logs)) item.logs = [];
+    item.logs.unshift({ date: new Date().toISOString(), delta: next - prev, value: next });
+    if (item.logs.length > 50) item.logs.length = 50;
+
     saveState();
     renderAll();
     if (prev < target && next >= target) {
@@ -537,25 +728,37 @@
     }
   }
 
+  function toggleStreakKey(item, key) {
+    if (!Array.isArray(item.history)) item.history = [];
+    const idx = item.history.indexOf(key);
+    if (idx >= 0) item.history.splice(idx, 1);
+    else item.history.push(key);
+    saveState();
+    renderAll();
+  }
+
   function toggleStreakToday(id) {
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
-    if (!Array.isArray(item.history)) item.history = [];
     const key = item.cadence === 'weekly' ? getThisWeekKey() : getTodayKey();
-    const idx = item.history.indexOf(key);
-    if (idx >= 0) {
-      item.history.splice(idx, 1);
-    } else {
-      item.history.push(key);
-    }
-    saveState();
-    renderAll();
+    toggleStreakKey(item, key);
   }
 
   // Editor modal
   function renderCategoryChips() {
     el.categorySelector.innerHTML = '';
-    CATEGORIES.forEach((cat) => {
+
+    const noneBtn = document.createElement('button');
+    noneBtn.type = 'button';
+    noneBtn.className = `form-chip${editorCategory === '' ? ' active' : ''}`;
+    noneBtn.textContent = 'Ohne';
+    noneBtn.addEventListener('click', () => {
+      editorCategory = '';
+      renderCategoryChips();
+    });
+    el.categorySelector.appendChild(noneBtn);
+
+    state.categories.forEach((cat) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `form-chip${cat === editorCategory ? ' active' : ''}`;
@@ -568,10 +771,28 @@
     });
   }
 
+  function renderSubtaskEditor() {
+    el.subtaskEditorList.innerHTML = '';
+    editorSubtasks.forEach((st, idx) => {
+      const row = document.createElement('div');
+      row.className = 'subtask-editor-item';
+      row.innerHTML = `
+        <span>${escapeHTML(st.title)}</span>
+        <button type="button" class="mini-x" aria-label="Entfernen">×</button>
+      `;
+      row.querySelector('.mini-x').addEventListener('click', () => {
+        editorSubtasks.splice(idx, 1);
+        renderSubtaskEditor();
+      });
+      el.subtaskEditorList.appendChild(row);
+    });
+  }
+
   function updateEditorTypeUI() {
     el.typeSelector.querySelectorAll('.seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.type === editorType);
     });
+    el.checklistFields.hidden = editorType !== 'checklist';
     el.counterFields.hidden = editorType !== 'counter';
     el.streakFields.hidden = editorType !== 'streak';
   }
@@ -580,6 +801,10 @@
     el.cadenceSelector.querySelectorAll('.seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.cadence === editorCadence);
     });
+  }
+
+  function updatePinUI() {
+    el.pinToggleBtn.setAttribute('aria-pressed', editorPinned ? 'true' : 'false');
   }
 
   function resetDeleteConfirm() {
@@ -591,6 +816,7 @@
   function openEditor(id = null) {
     editingId = id;
     resetDeleteConfirm();
+    el.newSubtaskInput.value = '';
 
     if (id) {
       const item = state.items.find((i) => i.id === id);
@@ -600,29 +826,37 @@
       el.noteInput.value = item.note || '';
       editorType = item.type || 'checklist';
       editorCadence = item.cadence || 'daily';
-      editorCategory = item.category || CATEGORIES[0];
+      editorCategory = item.category || '';
+      editorPinned = Boolean(item.pinned);
+      editorSubtasks = Array.isArray(item.subtasks) ? item.subtasks.map((s) => ({ ...s })) : [];
       el.targetInput.value = String(item.target || 12);
       el.stepInput.value = String(item.step || 1);
       el.unitInput.value = item.unit || '';
       el.currentInput.value = String(item.current || 0);
       el.deleteBtn.hidden = false;
+      el.calendarExportBtn.hidden = false;
     } else {
       el.editorTitle.textContent = 'Neuer Vorsatz';
       el.titleInput.value = '';
       el.noteInput.value = '';
       editorType = 'checklist';
       editorCadence = 'daily';
-      editorCategory = activeCategory !== 'Alle' ? activeCategory : CATEGORIES[0];
+      editorCategory = activeCategory !== 'Alle' ? activeCategory : (state.categories[0] || '');
+      editorPinned = false;
+      editorSubtasks = [];
       el.targetInput.value = '12';
       el.stepInput.value = '1';
       el.unitInput.value = '';
       el.currentInput.value = '0';
       el.deleteBtn.hidden = true;
+      el.calendarExportBtn.hidden = true;
     }
 
     updateEditorTypeUI();
     updateCadenceUI();
+    updatePinUI();
     renderCategoryChips();
+    renderSubtaskEditor();
     el.editorOverlay.hidden = false;
     setTimeout(() => el.titleInput.focus(), 60);
   }
@@ -631,6 +865,14 @@
     el.editorOverlay.hidden = true;
     editingId = null;
     resetDeleteConfirm();
+  }
+
+  function addEditorSubtask() {
+    const title = el.newSubtaskInput.value.trim();
+    if (!title) return;
+    editorSubtasks.push({ id: uid(), title, done: false });
+    el.newSubtaskInput.value = '';
+    renderSubtaskEditor();
   }
 
   function handleSave(e) {
@@ -648,9 +890,12 @@
       note,
       type: editorType,
       category: editorCategory,
+      pinned: editorPinned,
     };
 
-    if (editorType === 'counter') {
+    if (editorType === 'checklist') {
+      base.subtasks = editorSubtasks;
+    } else if (editorType === 'counter') {
       base.target = Math.max(1, parseInt(el.targetInput.value, 10) || 1);
       base.step = Math.max(1, parseInt(el.stepInput.value, 10) || 1);
       base.current = Math.max(0, parseInt(el.currentInput.value, 10) || 0);
@@ -663,18 +908,27 @@
       const existing = state.items.find((i) => i.id === editingId);
       if (existing) {
         const preservedHistory = existing.history || [];
+        const preservedLogs = existing.logs || [];
         const preservedDone = existing.done || false;
+        const preservedYear = getItemYear(existing);
         Object.keys(existing).forEach((k) => {
           if (k !== 'id' && k !== 'createdAt') delete existing[k];
         });
-        Object.assign(existing, base);
+        Object.assign(existing, base, { year: preservedYear });
         if (existing.type === 'streak') existing.history = preservedHistory;
+        if (existing.type === 'counter') existing.logs = preservedLogs;
         if (existing.type === 'checklist') existing.done = preservedDone;
       }
       showToast('Aktualisiert');
     } else {
-      const newItem = { id: uid(), createdAt: Date.now(), ...base };
+      const newItem = {
+        id: uid(),
+        createdAt: Date.now(),
+        year: state.activeYear,
+        ...base,
+      };
       if (newItem.type === 'streak') newItem.history = [];
+      if (newItem.type === 'counter') newItem.logs = [];
       if (newItem.type === 'checklist') newItem.done = false;
       state.items.push(newItem);
       showToast('Vorsatz gespeichert');
@@ -708,7 +962,301 @@
     });
   }
 
-  // Menu actions
+  // .ics Calendar reminder export
+  function escapeICS(str) {
+    return String(str || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+  }
+
+  function exportICSForCurrent() {
+    const item = state.items.find((i) => i.id === editingId);
+    if (!item) return;
+
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const y = tomorrow.getFullYear();
+    const m = String(tomorrow.getMonth() + 1).padStart(2, '0');
+    const d = String(tomorrow.getDate()).padStart(2, '0');
+    const dtStart = `${y}${m}${d}T090000`;
+    const dtEnd = `${y}${m}${d}T091500`;
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+
+    let rrule = '';
+    if (item.type === 'streak') {
+      rrule = item.cadence === 'weekly' ? 'RRULE:FREQ=WEEKLY' : 'RRULE:FREQ=DAILY';
+    } else if (item.type === 'counter') {
+      rrule = 'RRULE:FREQ=WEEKLY';
+    }
+
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Vorsaetze App//DE',
+      'BEGIN:VEVENT',
+      `UID:${item.id}@vorsaetze.app`,
+      `DTSTAMP:${stamp}`,
+      `DTSTART:${dtStart}`,
+      `DTEND:${dtEnd}`,
+      ...(rrule ? [rrule] : []),
+      `SUMMARY:${escapeICS(item.title)}`,
+      `DESCRIPTION:${escapeICS(item.note || `Neujahrsvorsatz ${getItemYear(item)}`)}`,
+      'BEGIN:VALARM',
+      'TRIGGER:PT0M',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:${escapeICS(item.title)}`,
+      'END:VALARM',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ];
+
+    const blob = new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${item.title.toLowerCase().replace(/[^a-z0-9äöüß]+/gi, '-').replace(/^-|-$/g, '') || 'vorsatz'}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast('Kalender-Datei geladen');
+  }
+
+  // Year switcher sheet
+  function openYearSheet() {
+    el.yearList.innerHTML = '';
+    const sorted = [...state.years].sort((a, b) => b - a);
+    sorted.forEach((y) => {
+      const count = state.items.filter((i) => getItemYear(i) === y).length;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `year-item${y === state.activeYear ? ' active' : ''}`;
+      btn.innerHTML = `<span>${y}</span><span class="year-count">${count} ${count === 1 ? 'Vorsatz' : 'Vorsätze'}</span>`;
+      btn.addEventListener('click', () => {
+        state.activeYear = y;
+        activeCategory = 'Alle';
+        saveState();
+        renderAll();
+        el.yearOverlay.hidden = true;
+      });
+      el.yearList.appendChild(btn);
+    });
+    el.newYearInput.value = String(Math.max(...state.years) + 1);
+    el.yearOverlay.hidden = false;
+  }
+
+  function addNewYear() {
+    const val = parseInt(el.newYearInput.value, 10);
+    if (!Number.isInteger(val) || val < 2024 || val > 2099) {
+      showToast('Bitte ein gültiges Jahr eingeben');
+      return;
+    }
+    if (!state.years.includes(val)) {
+      state.years.push(val);
+    }
+    state.activeYear = val;
+    activeCategory = 'Alle';
+    saveState();
+    renderAll();
+    el.yearOverlay.hidden = true;
+    showToast(`Zu ${val} gewechselt`);
+  }
+
+  // Categories manager sheet
+  function renderManageCategories() {
+    el.manageCategoriesList.innerHTML = '';
+    state.categories.forEach((cat, idx) => {
+      const row = document.createElement('div');
+      row.className = 'manage-row';
+      row.innerHTML = `
+        <span>${escapeHTML(cat)}</span>
+        <button type="button" class="mini-x" aria-label="${escapeHTML(cat)} entfernen">×</button>
+      `;
+      row.querySelector('.mini-x').addEventListener('click', () => {
+        state.categories.splice(idx, 1);
+        saveState();
+        renderManageCategories();
+        renderFilters();
+      });
+      el.manageCategoriesList.appendChild(row);
+    });
+  }
+
+  function openCategoriesSheet() {
+    closeMenu();
+    renderManageCategories();
+    el.newCategoryInput.value = '';
+    el.categoriesOverlay.hidden = false;
+  }
+
+  function addCategory() {
+    const name = el.newCategoryInput.value.trim();
+    if (!name) return;
+    if (state.categories.some((c) => c.toLowerCase() === name.toLowerCase())) {
+      showToast('Kategorie existiert schon');
+      return;
+    }
+    state.categories.push(name);
+    el.newCategoryInput.value = '';
+    saveState();
+    renderManageCategories();
+    renderFilters();
+  }
+
+  // Weekly review sheet
+  function openReviewSheet() {
+    closeMenu();
+    const items = getActiveYearItems();
+    const dayLabels = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+    const today = new Date();
+    const days = [];
+
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(today);
+      d.setDate(today.getDate() - i);
+      const key = formatDateKey(d);
+      let count = 0;
+      items.forEach((item) => {
+        if (item.type === 'streak' && item.cadence !== 'weekly' && Array.isArray(item.history) && item.history.includes(key)) {
+          count += 1;
+        }
+        if (item.type === 'counter' && Array.isArray(item.logs)) {
+          count += item.logs.filter((l) => l.delta > 0 && l.date && formatDateKey(new Date(l.date)) === key).length;
+        }
+      });
+      days.push({ label: dayLabels[d.getDay()], count, isToday: i === 0 });
+    }
+
+    const totalCheckins = days.reduce((s, d) => s + d.count, 0);
+    const maxCount = Math.max(1, ...days.map((d) => d.count));
+    const doneGoals = items.filter(isItemDone).length;
+    const activeStreaks = items.filter((i) => i.type === 'streak' && computeStreak(i) > 0).length;
+
+    const barsHtml = days.map((d) => {
+      const pct = d.count === 0 ? 6 : Math.max(16, Math.round((d.count / maxCount) * 100));
+      return `
+        <div class="bar-col">
+          <div class="bar-track" title="${d.count} Check-ins">
+            <div class="bar-fill" style="height:${pct}%;${d.count === 0 ? 'opacity:0.18;' : ''}"></div>
+          </div>
+          <span class="bar-day${d.isToday ? ' today' : ''}">${d.label}</span>
+        </div>
+      `;
+    }).join('');
+
+    el.reviewContent.innerHTML = `
+      <div class="review-stats">
+        <div class="review-stat-card">
+          <span class="review-stat-num">${totalCheckins}</span>
+          <span class="review-stat-lbl">Check-ins (7 T.)</span>
+        </div>
+        <div class="review-stat-card">
+          <span class="review-stat-num">${activeStreaks}</span>
+          <span class="review-stat-lbl">Aktive Serien</span>
+        </div>
+        <div class="review-stat-card">
+          <span class="review-stat-num">${doneGoals}</span>
+          <span class="review-stat-lbl">Ziele erledigt</span>
+        </div>
+      </div>
+      <div class="review-bars">${barsHtml}</div>
+      <p class="sheet-hint">${totalCheckins > 0 ? 'Bleib ruhig dran – kleine Schritte zählen.' : 'Starte diese Woche mit einem kleinen Check-in.'}</p>
+    `;
+
+    el.reviewOverlay.hidden = false;
+  }
+
+  // Streak monthly calendar sheet
+  function openCalendarSheet(id) {
+    const item = state.items.find((i) => i.id === id);
+    if (!item) return;
+    calendarItemId = id;
+    const t = new Date();
+    calendarViewYear = t.getFullYear();
+    calendarViewMonth = t.getMonth();
+    el.calendarTitle.textContent = item.title;
+    renderCalendarSheet();
+    el.calendarOverlay.hidden = false;
+  }
+
+  function renderCalendarSheet() {
+    const item = state.items.find((i) => i.id === calendarItemId);
+    if (!item) return;
+
+    el.calMonthLabel.textContent = `${MONTH_NAMES[calendarViewMonth]} ${calendarViewYear}`;
+    el.calGrid.innerHTML = '';
+
+    const firstDay = new Date(calendarViewYear, calendarViewMonth, 1);
+    const startOffset = (firstDay.getDay() + 6) % 7; // Monday = 0
+    const daysInMonth = new Date(calendarViewYear, calendarViewMonth + 1, 0).getDate();
+    const todayKey = getTodayKey();
+    const historySet = new Set(Array.isArray(item.history) ? item.history : []);
+    const isWeekly = item.cadence === 'weekly';
+
+    el.calHint.textContent = isWeekly
+      ? 'Tippe auf eine Woche, um sie an- oder abzuwählen.'
+      : 'Tippe auf einen Tag, um ihn an- oder abzuwählen.';
+
+    for (let i = 0; i < startOffset; i++) {
+      const empty = document.createElement('div');
+      empty.className = 'cal-cell empty';
+      el.calGrid.appendChild(empty);
+    }
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const d = new Date(calendarViewYear, calendarViewMonth, day);
+      const dateKey = formatDateKey(d);
+      const lookupKey = isWeekly ? getISOWeekKey(d) : dateKey;
+      const isFuture = dateKey > todayKey;
+      const isDone = historySet.has(lookupKey);
+
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.className = `cal-cell${isDone ? ' done' : ''}${dateKey === todayKey ? ' today' : ''}${isFuture ? ' future' : ''}`;
+      cell.textContent = String(day);
+      cell.disabled = isFuture;
+
+      if (!isFuture) {
+        cell.addEventListener('click', () => {
+          toggleStreakKey(item, lookupKey);
+          renderCalendarSheet();
+        });
+      }
+      el.calGrid.appendChild(cell);
+    }
+  }
+
+  // Counter history sheet
+  function openHistorySheet(id) {
+    const item = state.items.find((i) => i.id === id);
+    if (!item) return;
+
+    const unit = item.unit ? ` ${item.unit}` : '';
+    const target = Math.max(1, Number(item.target) || 1);
+    const current = Math.max(0, Number(item.current) || 0);
+    el.historyTitle.textContent = item.title;
+    el.historySummary.textContent = `Aktuell ${current} von ${target}${unit} (${Math.min(100, Math.round((current / target) * 100))}%)`;
+
+    const logs = Array.isArray(item.logs) ? item.logs : [];
+    el.historyList.innerHTML = '';
+
+    if (logs.length === 0) {
+      el.historyList.innerHTML = `<li class="history-empty">Noch keine Einträge protokolliert.</li>`;
+    } else {
+      logs.forEach((log) => {
+        const li = document.createElement('li');
+        li.className = 'history-item';
+        const sign = log.delta > 0 ? '+' : '';
+        li.innerHTML = `
+          <span class="history-delta${log.delta < 0 ? ' neg' : ''}">${sign}${log.delta}${escapeHTML(unit)} <span style="font-weight:400;color:var(--ink-muted)">(→ ${log.value})</span></span>
+          <span class="history-date">${formatShortDate(log.date)}</span>
+        `;
+        el.historyList.appendChild(li);
+      });
+    }
+
+    el.historyOverlay.hidden = false;
+  }
+
+  // Menu & backup
   function openMenu() {
     el.menuOverlay.hidden = false;
   }
@@ -720,16 +1268,19 @@
   function exportBackup() {
     const payload = JSON.stringify({
       app: 'vorsaetze',
-      year: TARGET_YEAR,
+      year: state.activeYear,
       exportedAt: new Date().toISOString(),
       items: state.items,
+      categories: state.categories,
+      years: state.years,
+      settings: state.settings,
     }, null, 2);
 
     const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `vorsaetze-${TARGET_YEAR}.json`;
+    a.download = `vorsaetze-backup-${state.activeYear}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -743,10 +1294,17 @@
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result));
-        if (!Array.isArray(parsed.items)) {
-          throw new Error('Ungültiges Format');
-        }
+        if (!Array.isArray(parsed.items)) throw new Error('Ungültiges Format');
         state.items = parsed.items;
+        if (Array.isArray(parsed.categories) && parsed.categories.length > 0) {
+          state.categories = parsed.categories;
+        }
+        if (Array.isArray(parsed.years) && parsed.years.length > 0) {
+          state.years = parsed.years;
+        }
+        if (parsed.settings) {
+          state.settings = { ...state.settings, ...parsed.settings };
+        }
         saveState();
         closeMenu();
         renderAll();
@@ -772,12 +1330,17 @@
     }, onUndo ? 4000 : 2200);
   }
 
+  // Helper for backdrop click close
+  function bindOverlayClose(overlay, closeBtn, onClose) {
+    closeBtn.addEventListener('click', onClose);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) onClose();
+    });
+  }
+
   // Event bindings
   el.addBtn.addEventListener('click', () => openEditor(null));
-  el.closeEditorBtn.addEventListener('click', closeEditor);
-  el.editorOverlay.addEventListener('click', (e) => {
-    if (e.target === el.editorOverlay) closeEditor();
-  });
+  bindOverlayClose(el.editorOverlay, el.closeEditorBtn, closeEditor);
   el.form.addEventListener('submit', handleSave);
   el.deleteBtn.addEventListener('click', handleDelete);
 
@@ -795,11 +1358,77 @@
     updateCadenceUI();
   });
 
-  el.menuBtn.addEventListener('click', openMenu);
-  el.closeMenuBtn.addEventListener('click', closeMenu);
-  el.menuOverlay.addEventListener('click', (e) => {
-    if (e.target === el.menuOverlay) closeMenu();
+  el.addSubtaskBtn.addEventListener('click', addEditorSubtask);
+  el.newSubtaskInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addEditorSubtask();
+    }
   });
+
+  el.pinToggleBtn.addEventListener('click', () => {
+    editorPinned = !editorPinned;
+    updatePinUI();
+  });
+
+  el.calendarExportBtn.addEventListener('click', exportICSForCurrent);
+
+  // Header & Menu
+  el.yearSwitchBtn.addEventListener('click', openYearSheet);
+  bindOverlayClose(el.yearOverlay, el.closeYearBtn, () => { el.yearOverlay.hidden = true; });
+  el.addYearBtn.addEventListener('click', addNewYear);
+
+  el.menuBtn.addEventListener('click', openMenu);
+  bindOverlayClose(el.menuOverlay, el.closeMenuBtn, closeMenu);
+
+  el.themeSelector.addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn) return;
+    state.settings.theme = btn.dataset.theme;
+    saveState();
+    applyAppearance();
+  });
+
+  el.accentSelector.addEventListener('click', (e) => {
+    const btn = e.target.closest('.swatch');
+    if (!btn) return;
+    state.settings.accent = btn.dataset.accent;
+    saveState();
+    applyAppearance();
+  });
+
+  el.openReviewBtn.addEventListener('click', openReviewSheet);
+  bindOverlayClose(el.reviewOverlay, el.closeReviewBtn, () => { el.reviewOverlay.hidden = true; });
+
+  el.openCategoriesBtn.addEventListener('click', openCategoriesSheet);
+  bindOverlayClose(el.categoriesOverlay, el.closeCategoriesBtn, () => { el.categoriesOverlay.hidden = true; });
+  el.addCategoryBtn.addEventListener('click', addCategory);
+  el.newCategoryInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addCategory();
+    }
+  });
+
+  bindOverlayClose(el.calendarOverlay, el.closeCalendarBtn, () => { el.calendarOverlay.hidden = true; });
+  el.calPrevBtn.addEventListener('click', () => {
+    calendarViewMonth -= 1;
+    if (calendarViewMonth < 0) {
+      calendarViewMonth = 11;
+      calendarViewYear -= 1;
+    }
+    renderCalendarSheet();
+  });
+  el.calNextBtn.addEventListener('click', () => {
+    calendarViewMonth += 1;
+    if (calendarViewMonth > 11) {
+      calendarViewMonth = 0;
+      calendarViewYear += 1;
+    }
+    renderCalendarSheet();
+  });
+
+  bindOverlayClose(el.historyOverlay, el.closeHistoryBtn, () => { el.historyOverlay.hidden = true; });
 
   el.toggleCompletedBtn.addEventListener('click', () => {
     state.hideCompleted = !state.hideCompleted;
@@ -816,25 +1445,18 @@
     e.target.value = '';
   });
 
-  el.seedBtn.addEventListener('click', () => {
-    state.items.push(...createSampleResolutions());
-    saveState();
-    renderAll();
-    closeMenu();
-    showToast('Beispiele hinzugefügt');
-  });
-
   el.clearAllBtn.addEventListener('click', () => {
-    if (state.items.length === 0) {
+    const yearItems = getActiveYearItems();
+    if (yearItems.length === 0) {
       closeMenu();
       return;
     }
     const backup = state.items.slice();
-    state.items = [];
+    state.items = state.items.filter((i) => getItemYear(i) !== state.activeYear);
     saveState();
     renderAll();
     closeMenu();
-    showToast('Alle Vorsätze gelöscht', () => {
+    showToast(`Vorsätze ${state.activeYear} gelöscht`, () => {
       state.items = backup;
       saveState();
       renderAll();
@@ -852,8 +1474,17 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (!el.editorOverlay.hidden) closeEditor();
-      if (!el.menuOverlay.hidden) closeMenu();
+      [
+        el.editorOverlay,
+        el.menuOverlay,
+        el.yearOverlay,
+        el.categoriesOverlay,
+        el.reviewOverlay,
+        el.calendarOverlay,
+        el.historyOverlay,
+      ].forEach((ov) => { ov.hidden = true; });
+      editingId = null;
+      resetDeleteConfirm();
     }
   });
 
