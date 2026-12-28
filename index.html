@@ -70,7 +70,14 @@
     </section>
 
     <nav class="filters" aria-label="Filter">
-      <div class="filter-scroll" id="categoryFilters"></div>
+      <div class="filters-row">
+        <div class="filter-scroll" id="categoryFilters"></div>
+        <button type="button" class="sort-icon-btn" id="openSortBtn" aria-label="Sortierung wählen" title="Sortieren">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M3 5h14M5 10h10M7 15h6"></path>
+          </svg>
+        </button>
+      </div>
     </nav>
 
     <main class="content">
@@ -265,6 +272,10 @@
       </div>
 
       <div class="menu-list">
+        <button type="button" class="menu-item" id="openWrappedBtn">
+          <span>Jahresrückblick (Wrapped)</span>
+          <span class="menu-value" id="wrappedQuickValue">›</span>
+        </button>
         <button type="button" class="menu-item" id="openReviewBtn">
           <span>Wochen-Rückblick</span>
           <span class="menu-value" id="reviewQuickValue">›</span>
@@ -401,6 +412,64 @@
       </div>
       <div class="history-summary" id="historySummary"></div>
       <ul class="history-list" id="historyList"></ul>
+    </div>
+  </div>
+
+  <!-- Sort Sheet -->
+  <div class="overlay" id="sortOverlay" hidden>
+    <div class="sheet sheet-compact" role="dialog" aria-modal="true" aria-labelledby="sortTitle">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h2 id="sortTitle">Sortieren</h2>
+        <button class="icon-btn" id="closeSortBtn" aria-label="Schließen">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M6 6l12 12M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+      <div class="sort-list" id="sortList">
+        <button type="button" class="sort-option" data-sort="default">
+          <span>Standard (Angepinnt &amp; Neueste)</span>
+          <span class="sort-check" aria-hidden="true">✓</span>
+        </button>
+        <button type="button" class="sort-option" data-sort="progress-desc">
+          <span>Fortschritt: hoch → niedrig</span>
+          <span class="sort-check" aria-hidden="true">✓</span>
+        </button>
+        <button type="button" class="sort-option" data-sort="progress-asc">
+          <span>Fortschritt: niedrig → hoch</span>
+          <span class="sort-check" aria-hidden="true">✓</span>
+        </button>
+        <button type="button" class="sort-option" data-sort="alpha">
+          <span>Alphabetisch (A–Z)</span>
+          <span class="sort-check" aria-hidden="true">✓</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Year Wrapped Story Overlay -->
+  <div class="wrapped-overlay" id="wrappedOverlay" hidden role="dialog" aria-modal="true" aria-label="Jahresrückblick">
+    <div class="wrapped-shell" id="wrappedShell">
+      <div class="wrapped-progress" id="wrappedProgress"></div>
+      <div class="wrapped-topbar">
+        <span class="wrapped-badge" id="wrappedBadge">JAHRESRÜCKBLICK 2027</span>
+        <button type="button" class="wrapped-close" id="closeWrappedBtn" aria-label="Schließen">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M6 6l12 12M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="wrapped-stage" id="wrappedStage"></div>
+
+      <div class="wrapped-tap-prev" id="wrappedPrev" aria-label="Zurück"></div>
+      <div class="wrapped-tap-next" id="wrappedNext" aria-label="Weiter"></div>
+
+      <div class="wrapped-footer" id="wrappedFooter">
+        <button type="button" class="wrapped-nav-btn" id="wrappedPrevBtn">Zurück</button>
+        <button type="button" class="wrapped-nav-btn primary" id="wrappedNextBtn">Weiter</button>
+      </div>
     </div>
   </div>
 

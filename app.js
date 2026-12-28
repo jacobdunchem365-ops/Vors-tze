@@ -71,6 +71,12 @@
   let calendarViewYear = now.getFullYear();
   let calendarViewMonth = now.getMonth();
 
+  // Wrapped state
+  let wrappedSlideIndex = 0;
+  let wrappedPosterBlob = null;
+  let wrappedPosterDataUrl = '';
+  let wrappedTouchStartX = 0;
+
   function loadState() {
     let parsed = null;
     try {
@@ -88,6 +94,7 @@
     const settings = {
       theme: ['system', 'light', 'dark'].includes(parsed?.settings?.theme) ? parsed.settings.theme : 'system',
       accent: ['sage', 'slate', 'terracotta', 'mono'].includes(parsed?.settings?.accent) ? parsed.settings.accent : 'sage',
+      sortBy: ['default', 'progress-desc', 'progress-asc', 'alpha'].includes(parsed?.settings?.sortBy) ? parsed.settings.sortBy : 'default',
     };
 
     const inferredYears = new Set([DEFAULT_YEAR]);
@@ -179,6 +186,8 @@
     themeSelector: document.getElementById('themeSelector'),
     accentSelector: document.getElementById('accentSelector'),
     openReviewBtn: document.getElementById('openReviewBtn'),
+    openWrappedBtn: document.getElementById('openWrappedBtn'),
+    wrappedQuickValue: document.getElementById('wrappedQuickValue'),
     reviewQuickValue: document.getElementById('reviewQuickValue'),
     openCategoriesBtn: document.getElementById('openCategoriesBtn'),
     toggleCompletedBtn: document.getElementById('toggleCompletedBtn'),
@@ -218,6 +227,23 @@
     closeHistoryBtn: document.getElementById('closeHistoryBtn'),
     historySummary: document.getElementById('historySummary'),
     historyList: document.getElementById('historyList'),
+
+    openSortBtn: document.getElementById('openSortBtn'),
+    sortOverlay: document.getElementById('sortOverlay'),
+    closeSortBtn: document.getElementById('closeSortBtn'),
+    sortList: document.getElementById('sortList'),
+
+    wrappedOverlay: document.getElementById('wrappedOverlay'),
+    wrappedShell: document.getElementById('wrappedShell'),
+    wrappedProgress: document.getElementById('wrappedProgress'),
+    wrappedBadge: document.getElementById('wrappedBadge'),
+    closeWrappedBtn: document.getElementById('closeWrappedBtn'),
+    wrappedStage: document.getElementById('wrappedStage'),
+    wrappedPrev: document.getElementById('wrappedPrev'),
+    wrappedNext: document.getElementById('wrappedNext'),
+    wrappedPrevBtn: document.getElementById('wrappedPrevBtn'),
+    wrappedNextBtn: document.getElementById('wrappedNextBtn'),
+    wrappedFooter: document.getElementById('wrappedFooter'),
 
     toast: document.getElementById('toast'),
     toastMessage: document.getElementById('toastMessage'),
@@ -422,6 +448,7 @@
 
     const weeklyCount = getWeeklyCheckinCount();
     el.reviewQuickValue.textContent = weeklyCount > 0 ? `${weeklyCount} Check-ins ›` : '›';
+    el.wrappedQuickValue.textContent = `${state.activeYear} ›`;
   }
 
   function renderFilters() {
@@ -475,7 +502,8 @@
       filtered = filtered.filter((i) => !isItemDone(i));
     }
 
-    // Open above done, pinned above unpinned, newest first within each group
+    // Open above done, pinned above unpinned, then selected sort mode
+    const sortBy = state.settings.sortBy || 'default';
     filtered.sort((a, b) => {
       const da = isItemDone(a) ? 1 : 0;
       const db = isItemDone(b) ? 1 : 0;
@@ -483,8 +511,20 @@
       const pa = a.pinned ? 1 : 0;
       const pb = b.pinned ? 1 : 0;
       if (pa !== pb) return pb - pa;
+
+      if (sortBy === 'progress-desc') {
+        const diff = getItemProgress(b) - getItemProgress(a);
+        if (diff !== 0) return diff;
+      } else if (sortBy === 'progress-asc') {
+        const diff = getItemProgress(a) - getItemProgress(b);
+        if (diff !== 0) return diff;
+      } else if (sortBy === 'alpha') {
+        return (a.title || '').localeCompare(b.title || '', 'de');
+      }
       return (b.createdAt || 0) - (a.createdAt || 0);
     });
+
+    el.openSortBtn.classList.toggle('active', sortBy !== 'default');
 
     el.resolutionList.innerHTML = '';
 
@@ -1256,6 +1296,414 @@
     el.historyOverlay.hidden = false;
   }
 
+  // Sort sheet
+  function openSortSheet() {
+    el.sortList.querySelectorAll('.sort-option').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.sort === state.settings.sortBy);
+    });
+    el.sortOverlay.hidden = false;
+  }
+
+  // Year Wrapped (Spotify-Wrapped-style summary + shareable PNG)
+  function computeWrappedStats() {
+    const year = state.activeYear;
+    const items = getActiveYearItems();
+    const total = items.length;
+    const doneCount = items.filter(isItemDone).length;
+    const avgProgress = total === 0
+      ? 0
+      : Math.round((items.reduce((s, i) => s + getItemProgress(i), 0) / total) * 100);
+
+    let totalCheckins = 0;
+    let bestStreak = 0;
+    let bestStreakItem = null;
+    let topCounterItem = null;
+    let topCounterRatio = -1;
+
+    items.forEach((item) => {
+      if (item.type === 'streak') {
+        const len = Array.isArray(item.history) ? item.history.length : 0;
+        totalCheckins += len;
+        const st = computeStreak(item);
+        if (st > bestStreak) {
+          bestStreak = st;
+          bestStreakItem = item;
+        }
+      }
+      if (item.type === 'counter') {
+        const logs = Array.isArray(item.logs) ? item.logs : [];
+        totalCheckins += logs.filter((l) => l.delta > 0).length;
+        const r = getItemProgress(item);
+        if (r > topCounterRatio) {
+          topCounterRatio = r;
+          topCounterItem = item;
+        }
+      }
+      if (item.type === 'checklist' && item.done) {
+        totalCheckins += 1;
+      }
+    });
+
+    const catMap = new Map();
+    items.forEach((item) => {
+      const cat = item.category || 'Ohne Kategorie';
+      if (!catMap.has(cat)) catMap.set(cat, { name: cat, sum: 0, count: 0 });
+      const entry = catMap.get(cat);
+      entry.sum += getItemProgress(item);
+      entry.count += 1;
+    });
+    const categoriesRanked = Array.from(catMap.values())
+      .map((c) => ({ ...c, pct: Math.round((c.sum / c.count) * 100) }))
+      .sort((a, b) => b.pct - a.pct || b.count - a.count);
+
+    return {
+      year,
+      total,
+      doneCount,
+      avgProgress,
+      totalCheckins,
+      bestStreak,
+      bestStreakItem,
+      topCounterItem,
+      topCategory: categoriesRanked[0] || null,
+      categoriesRanked: categoriesRanked.slice(0, 4),
+    };
+  }
+
+  function getWrappedAccentColors() {
+    const isDark = state.settings.theme === 'dark' ||
+      (state.settings.theme === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+    const palettes = {
+      sage: { light: ['#2D6A5B', '#E8F1EE'], dark: ['#5EA894', '#1F302B'] },
+      slate: { light: ['#3B5B7C', '#EBF1F6'], dark: ['#7FA4C9', '#1E2A36'] },
+      terracotta: { light: ['#A65D43', '#F6ECE8'], dark: ['#D48B70', '#33221C'] },
+      mono: { light: ['#1A1C19', '#ECEDE9'], dark: ['#ECEDE9', '#2A2C2A'] },
+    };
+    const p = palettes[state.settings.accent] || palettes.sage;
+    const [accent, soft] = isDark ? p.dark : p.light;
+    return {
+      isDark,
+      bg: isDark ? '#121412' : '#F7F7F5',
+      surface: isDark ? '#1B1E1B' : '#FFFFFF',
+      border: isDark ? '#2B2F2B' : '#E5E6E1',
+      ink: isDark ? '#F0F1ED' : '#1A1C19',
+      muted: isDark ? '#9BA099' : '#686D66',
+      accent,
+      soft,
+    };
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function generateWrappedPoster(stats) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1080;
+    canvas.height = 1920;
+    const ctx = canvas.getContext('2d');
+    const c = getWrappedAccentColors();
+
+    // Base background
+    ctx.fillStyle = c.bg;
+    ctx.fillRect(0, 0, 1080, 1920);
+
+    // Subtle editorial glow orbs
+    const g1 = ctx.createRadialGradient(880, 260, 40, 880, 260, 560);
+    g1.addColorStop(0, c.soft);
+    g1.addColorStop(1, 'transparent');
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, 1080, 1920);
+
+    const g2 = ctx.createRadialGradient(180, 1680, 40, 180, 1680, 620);
+    g2.addColorStop(0, c.soft);
+    g2.addColorStop(1, 'transparent');
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, 1080, 1920);
+
+    // Outer card frame
+    ctx.fillStyle = c.surface;
+    roundRect(ctx, 76, 120, 928, 1680, 56);
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = c.border;
+    ctx.stroke();
+
+    const font = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+
+    // Top eyebrow
+    ctx.fillStyle = c.accent;
+    ctx.font = `700 28px ${font}`;
+    ctx.letterSpacing = '6px';
+    ctx.textAlign = 'center';
+    ctx.fillText(`JAHRESRÜCKBLICK ${stats.year}`, 540, 250);
+
+    // Title
+    ctx.fillStyle = c.ink;
+    ctx.font = `700 68px ${font}`;
+    ctx.fillText(`Vorsätze ${stats.year}`, 540, 340);
+
+    // Progress ring
+    const cx = 540;
+    const cy = 680;
+    const radius = 210;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.strokeStyle = c.border;
+    ctx.lineWidth = 34;
+    ctx.stroke();
+
+    ctx.beginPath();
+    const endAngle = -Math.PI / 2 + (Math.PI * 2 * (stats.avgProgress / 100));
+    ctx.arc(cx, cy, radius, -Math.PI / 2, endAngle);
+    ctx.strokeStyle = c.accent;
+    ctx.lineWidth = 34;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // Percent inside ring
+    ctx.fillStyle = c.ink;
+    ctx.font = `800 132px ${font}`;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${stats.avgProgress}%`, cx, cy - 8);
+    ctx.fillStyle = c.muted;
+    ctx.font = `500 32px ${font}`;
+    ctx.fillText('GESAMTFORTSCHRITT', cx, cy + 84);
+    ctx.textBaseline = 'alphabetic';
+
+    // 3 stat boxes
+    const boxY = 1000;
+    const boxW = 256;
+    const boxH = 196;
+    const gap = 24;
+    const startX = 540 - (boxW * 3 + gap * 2) / 2;
+
+    const statBoxes = [
+      { value: `${stats.doneCount}/${stats.total}`, label: 'ERLEDIGT' },
+      { value: `${stats.bestStreak}`, label: 'BESTE SERIE' },
+      { value: `${stats.totalCheckins}`, label: 'CHECK-INS' },
+    ];
+
+    statBoxes.forEach((sb, i) => {
+      const bx = startX + i * (boxW + gap);
+      ctx.fillStyle = c.bg;
+      roundRect(ctx, bx, boxY, boxW, boxH, 30);
+      ctx.fill();
+      ctx.strokeStyle = c.border;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = c.ink;
+      ctx.font = `760 56px ${font}`;
+      ctx.fillText(sb.value, bx + boxW / 2, boxY + 98);
+
+      ctx.fillStyle = c.muted;
+      ctx.font = `600 22px ${font}`;
+      ctx.fillText(sb.label, bx + boxW / 2, boxY + 148);
+    });
+
+    // Highlight box
+    ctx.fillStyle = c.soft;
+    roundRect(ctx, 128, 1264, 824, 246, 34);
+    ctx.fill();
+
+    ctx.fillStyle = c.accent;
+    ctx.font = `700 24px ${font}`;
+    ctx.fillText('DEIN HIGHLIGHT', 540, 1326);
+
+    const highlightText = stats.topCategory
+      ? `Top-Kategorie: ${stats.topCategory.name} (${stats.topCategory.pct}%)`
+      : 'Bereit für neue Meilensteine';
+    ctx.fillStyle = c.ink;
+    ctx.font = `680 42px ${font}`;
+    ctx.fillText(highlightText, 540, 1396);
+
+    if (stats.bestStreakItem && stats.bestStreak > 0) {
+      const unit = stats.bestStreakItem.cadence === 'weekly'
+        ? (stats.bestStreak === 1 ? 'Woche' : 'Wochen')
+        : (stats.bestStreak === 1 ? 'Tag' : 'Tage');
+      ctx.fillStyle = c.muted;
+      ctx.font = `500 30px ${font}`;
+      const snippet = stats.bestStreakItem.title.length > 30
+        ? `${stats.bestStreakItem.title.slice(0, 29)}…`
+        : stats.bestStreakItem.title;
+      ctx.fillText(`Längste Serie: ${snippet} · ${stats.bestStreak} ${unit}`, 540, 1456);
+    }
+
+    // Footer
+    ctx.fillStyle = c.muted;
+    ctx.font = `500 28px ${font}`;
+    ctx.fillText('Kleine Schritte. Echtes Jahr.', 540, 1690);
+
+    wrappedPosterDataUrl = canvas.toDataURL('image/png');
+    canvas.toBlob((blob) => {
+      wrappedPosterBlob = blob;
+    }, 'image/png');
+  }
+
+  function renderWrappedSlide() {
+    const stats = computeWrappedStats();
+    const totalSlides = 5;
+    el.wrappedBadge.textContent = `JAHRESRÜCKBLICK ${stats.year}`;
+
+    // Progress bars
+    el.wrappedProgress.innerHTML = '';
+    for (let i = 0; i < totalSlides; i++) {
+      const seg = document.createElement('div');
+      seg.className = `wrapped-seg${i < wrappedSlideIndex ? ' done' : ''}${i === wrappedSlideIndex ? ' active' : ''}`;
+      seg.innerHTML = `<div class="wrapped-seg-fill"></div>`;
+      el.wrappedProgress.appendChild(seg);
+    }
+
+    // Re-trigger animation cleanly
+    el.wrappedStage.style.animation = 'none';
+    void el.wrappedStage.offsetWidth;
+    el.wrappedStage.style.animation = '';
+
+    let html = '';
+
+    if (wrappedSlideIndex === 0) {
+      html = `
+        <p class="wrapped-eyebrow">Dein Jahr in Zahlen</p>
+        <h2 class="wrapped-hero accent">${stats.avgProgress}%</h2>
+        <h3 class="wrapped-title">Vorsätze ${stats.year}</h3>
+        <p class="wrapped-desc">${stats.total === 0
+          ? 'Lege deine ersten Vorsätze an, um deinen persönlichen Rückblick zu füllen.'
+          : `Du hast ${stats.total} ${stats.total === 1 ? 'Vorsatz' : 'Vorsätze'} verfolgt und Schritt für Schritt Fortschritt aufgebaut.`}</p>
+      `;
+    } else if (wrappedSlideIndex === 1) {
+      html = `
+        <p class="wrapped-eyebrow">Beständigkeit zählt</p>
+        <h2 class="wrapped-hero">${stats.totalCheckins}</h2>
+        <h3 class="wrapped-title">Check-ins &amp; Haken</h3>
+        <p class="wrapped-desc">Jeder einzelne Schritt bringt dich näher an dein Ziel.</p>
+        <div class="wrapped-card-box">
+          <div class="wrapped-row">
+            <span class="wrapped-row-label">Komplett erledigte Ziele</span>
+            <span class="wrapped-row-value">${stats.doneCount} von ${stats.total}</span>
+          </div>
+          <div class="wrapped-row">
+            <span class="wrapped-row-label">Aktueller Schnitt</span>
+            <span class="wrapped-row-value">${stats.avgProgress}%</span>
+          </div>
+        </div>
+      `;
+    } else if (wrappedSlideIndex === 2) {
+      const unit = stats.bestStreakItem?.cadence === 'weekly'
+        ? (stats.bestStreak === 1 ? 'Woche' : 'Wochen')
+        : (stats.bestStreak === 1 ? 'Tag' : 'Tage');
+      html = `
+        <p class="wrapped-eyebrow">Deine stärkste Serie</p>
+        <h2 class="wrapped-hero accent">${stats.bestStreak} ${stats.bestStreak > 0 ? unit : ''}</h2>
+        <h3 class="wrapped-title">${stats.bestStreakItem ? escapeHTML(stats.bestStreakItem.title) : 'Noch keine Serie'}</h3>
+        <p class="wrapped-desc">${stats.bestStreak > 0
+          ? 'Dranbleiben ist leise Arbeit — und genau das hast du hier gezeigt.'
+          : 'Starte einen täglichen oder wöchentlichen Streak, damit er hier erscheint.'}</p>
+      `;
+    } else if (wrappedSlideIndex === 3) {
+      const bars = stats.categoriesRanked.length > 0
+        ? stats.categoriesRanked.map((c) => `
+            <div class="wrapped-cat-bar">
+              <div class="wrapped-cat-head">
+                <span>${escapeHTML(c.name)}</span>
+                <span class="wrapped-row-value">${c.pct}%</span>
+              </div>
+              <div class="wrapped-cat-track">
+                <div class="wrapped-cat-fill" style="width:${Math.max(4, c.pct)}%"></div>
+              </div>
+            </div>
+          `).join('')
+        : `<p class="wrapped-desc">Noch keine Kategorien aktiv.</p>`;
+
+      html = `
+        <p class="wrapped-eyebrow">Dein Fokus ${stats.year}</p>
+        <h2 class="wrapped-title" style="margin-top:0;font-size:32px;">${stats.topCategory ? escapeHTML(stats.topCategory.name) : 'Alles offen'}</h2>
+        <p class="wrapped-desc">${stats.topCategory
+          ? `In dieser Kategorie bist du aktuell bei ${stats.topCategory.pct}% Fortschritt.`
+          : 'Sobald du Vorsätze hinzufügst, siehst du hier deine Stärken.'}</p>
+        <div class="wrapped-card-box">${bars}</div>
+      `;
+    } else {
+      if (!wrappedPosterDataUrl) generateWrappedPoster(stats);
+      html = `
+        <img src="${wrappedPosterDataUrl}" alt="Dein Jahresrückblick ${stats.year}" class="wrapped-poster-preview" />
+        <div class="wrapped-share-actions">
+          <button type="button" class="wrapped-share-btn" id="wrappedShareBtn">Als Bild teilen</button>
+          <button type="button" class="wrapped-dl-btn" id="wrappedDownloadBtn">Bild speichern (PNG)</button>
+        </div>
+      `;
+    }
+
+    el.wrappedStage.innerHTML = html;
+
+    // Show/hide tap areas on final share slide so buttons are always clickable
+    const isLast = wrappedSlideIndex === totalSlides - 1;
+    el.wrappedPrev.style.display = isLast ? 'none' : 'block';
+    el.wrappedNext.style.display = isLast ? 'none' : 'block';
+    el.wrappedPrevBtn.disabled = wrappedSlideIndex === 0;
+    el.wrappedNextBtn.textContent = isLast ? 'Fertig' : 'Weiter';
+
+    if (isLast) {
+      const shareBtn = document.getElementById('wrappedShareBtn');
+      const dlBtn = document.getElementById('wrappedDownloadBtn');
+      if (shareBtn) shareBtn.addEventListener('click', shareWrappedImage);
+      if (dlBtn) dlBtn.addEventListener('click', downloadWrappedImage);
+    }
+  }
+
+  function downloadWrappedImage() {
+    if (!wrappedPosterDataUrl) return;
+    const a = document.createElement('a');
+    a.href = wrappedPosterDataUrl;
+    a.download = `vorsaetze-wrapped-${state.activeYear}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast('Bild gespeichert');
+  }
+
+  async function shareWrappedImage() {
+    if (!wrappedPosterBlob) {
+      downloadWrappedImage();
+      return;
+    }
+    const file = new File([wrappedPosterBlob], `vorsaetze-wrapped-${state.activeYear}.png`, { type: 'image/png' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          title: `Vorsätze ${state.activeYear}`,
+          text: `Mein Jahresrückblick ${state.activeYear}`,
+          files: [file],
+        });
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+    downloadWrappedImage();
+  }
+
+  function openWrapped() {
+    closeMenu();
+    wrappedSlideIndex = 0;
+    wrappedPosterBlob = null;
+    wrappedPosterDataUrl = '';
+    generateWrappedPoster(computeWrappedStats());
+    renderWrappedSlide();
+    el.wrappedOverlay.hidden = false;
+  }
+
+  function closeWrapped() {
+    el.wrappedOverlay.hidden = true;
+  }
+
   // Menu & backup
   function openMenu() {
     el.menuOverlay.hidden = false;
@@ -1397,6 +1845,62 @@
     applyAppearance();
   });
 
+  el.openWrappedBtn.addEventListener('click', openWrapped);
+  el.closeWrappedBtn.addEventListener('click', closeWrapped);
+  el.wrappedPrev.addEventListener('click', () => {
+    if (wrappedSlideIndex > 0) {
+      wrappedSlideIndex -= 1;
+      renderWrappedSlide();
+    }
+  });
+  el.wrappedNext.addEventListener('click', () => {
+    if (wrappedSlideIndex < 4) {
+      wrappedSlideIndex += 1;
+      renderWrappedSlide();
+    }
+  });
+  el.wrappedPrevBtn.addEventListener('click', () => {
+    if (wrappedSlideIndex > 0) {
+      wrappedSlideIndex -= 1;
+      renderWrappedSlide();
+    }
+  });
+  el.wrappedNextBtn.addEventListener('click', () => {
+    if (wrappedSlideIndex < 4) {
+      wrappedSlideIndex += 1;
+      renderWrappedSlide();
+    } else {
+      closeWrapped();
+    }
+  });
+
+  // Swipe left/right on Wrapped story
+  el.wrappedShell.addEventListener('touchstart', (e) => {
+    wrappedTouchStartX = e.changedTouches[0].screenX;
+  }, { passive: true });
+  el.wrappedShell.addEventListener('touchend', (e) => {
+    const diff = e.changedTouches[0].screenX - wrappedTouchStartX;
+    if (Math.abs(diff) < 48) return;
+    if (diff < 0 && wrappedSlideIndex < 4) {
+      wrappedSlideIndex += 1;
+      renderWrappedSlide();
+    } else if (diff > 0 && wrappedSlideIndex > 0) {
+      wrappedSlideIndex -= 1;
+      renderWrappedSlide();
+    }
+  }, { passive: true });
+
+  el.openSortBtn.addEventListener('click', openSortSheet);
+  bindOverlayClose(el.sortOverlay, el.closeSortBtn, () => { el.sortOverlay.hidden = true; });
+  el.sortList.addEventListener('click', (e) => {
+    const btn = e.target.closest('.sort-option');
+    if (!btn) return;
+    state.settings.sortBy = btn.dataset.sort;
+    saveState();
+    el.sortOverlay.hidden = true;
+    renderList();
+  });
+
   el.openReviewBtn.addEventListener('click', openReviewSheet);
   bindOverlayClose(el.reviewOverlay, el.closeReviewBtn, () => { el.reviewOverlay.hidden = true; });
 
@@ -1482,6 +1986,8 @@
         el.reviewOverlay,
         el.calendarOverlay,
         el.historyOverlay,
+        el.sortOverlay,
+        el.wrappedOverlay,
       ].forEach((ov) => { ov.hidden = true; });
       editingId = null;
       resetDeleteConfirm();
